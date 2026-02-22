@@ -1,0 +1,62 @@
+version: "3.9"
+
+# ── Services ────────────────────────────────────────────────────────────────
+services:
+
+  # whisper.cpp HTTP server — STT
+  whisper:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.whisper
+    volumes:
+      - ./models:/models:ro
+    ports:
+      - "8080:8080"
+    environment:
+      WHISPER_MODEL: /models/ggml-large-q5_0.bin
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    restart: unless-stopped
+
+  # Python voice agent
+  agent:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent
+    depends_on:
+      whisper:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      WHISPER_URL: http://whisper:8080
+      LLAMA_URL: http://llama:8081
+    volumes:
+      - ./models:/app/models:ro
+    restart: unless-stopped
+
+  # llama.cpp HTTP server — offline LLM (enable with: docker-compose --profile offline up)
+  llama:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.llama
+    volumes:
+      - ./models:/models:ro
+    ports:
+      - "8081:8081"
+    environment:
+      LLAMA_MODEL: /models/model.gguf
+      LLAMA_CTX: "4096"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8081/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 6
+    restart: unless-stopped
+    profiles:
+      - offline

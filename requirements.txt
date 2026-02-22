@@ -1,0 +1,24 @@
+# Core LiveKit Agents framework
+livekit-agents>=0.12.0
+
+# Silero VAD plugin (bundled with the silero model)
+livekit-plugins-silero
+
+# OpenAI plugin (online LLM mode)
+livekit-plugins-openai
+
+# OpenAI Python SDK (used directly in llm.py for streaming)
+openai>=1.30.0
+
+# Async HTTP client (for whisper.cpp and llama.cpp calls)
+aiohttp>=3.9.0
+
+# Environment variable loading
+python-dotenv>=1.0.0
+
+# Silero VAD standalone (alternative / fallback)
+silero-vad
+
+# PyTorch (required by silero-vad; use CPU-only for smaller footprint)
+# On Apple Silicon, the default torch wheel uses Metal via MPS automatically.
+torch>=2.1.0

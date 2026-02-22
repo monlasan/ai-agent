@@ -1,0 +1,53 @@
+# Multi-stage build: compile whisper.cpp server, then create a slim runtime image.
+# The whisper-server binary is started with a preloaded model for zero-latency inference.
+
+# ── Stage 1: Build ──────────────────────────────────────────────────────────
+FROM ubuntu:22.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/ggml-org/whisper.cpp /src
+
+WORKDIR /src
+
+RUN cmake -B build \
+    -DWHISPER_BUILD_SERVER=ON \
+    -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --config Release -j"$(nproc)"
+
+# ── Stage 2: Runtime ─────────────────────────────────────────────────────────
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    curl \
+    libgomp1 \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/build/bin/whisper-server /usr/local/bin/whisper-server
+
+# Models are mounted via a Docker volume at runtime
+VOLUME ["/models"]
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
+    CMD curl -sf http://localhost:8080/health || exit 1
+
+# Default: large-q5_0 for quality/speed balance on M1
+ENV WHISPER_MODEL=/models/ggml-large-q5_0.bin
+ENV WHISPER_HOST=0.0.0.0
+ENV WHISPER_PORT=8080
+
+CMD ["sh", "-c", \
+    "whisper-server -m \"${WHISPER_MODEL}\" --host \"${WHISPER_HOST}\" --port \"${WHISPER_PORT}\""]

@@ -1,0 +1,52 @@
+# Optional: llama.cpp HTTP server for offline LLM inference.
+# Used when MODE=offline in the agent container.
+
+# ── Stage 1: Build ──────────────────────────────────────────────────────────
+FROM ubuntu:22.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+    cmake \
+    git \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN git clone --depth 1 https://github.com/ggml-org/llama.cpp /src
+
+WORKDIR /src
+
+RUN cmake -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLLAMA_BUILD_SERVER=ON \
+    && cmake --build build --config Release -j"$(nproc)"
+
+# ── Stage 2: Runtime ─────────────────────────────────────────────────────────
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    curl \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /src/build/bin/llama-server /usr/local/bin/llama-server
+
+VOLUME ["/models"]
+
+EXPOSE 8081
+
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=6 \
+    CMD curl -sf http://localhost:8081/health || exit 1
+
+ENV LLAMA_MODEL=/models/model.gguf
+ENV LLAMA_HOST=0.0.0.0
+ENV LLAMA_PORT=8081
+ENV LLAMA_CTX=4096
+
+CMD ["sh", "-c", \
+    "llama-server -m \"${LLAMA_MODEL}\" --host \"${LLAMA_HOST}\" --port \"${LLAMA_PORT}\" \
+    --ctx-size \"${LLAMA_CTX}\""]
