@@ -1,0 +1,13 @@
+FROM oven/bun:1.1-slim
+WORKDIR /app
+
+# Install dependencies
+COPY telegram/package.json telegram/bun.lockb* ./
+RUN bun install --frozen-lockfile || bun install
+
+# Copy source
+COPY telegram/src/ ./src/
+COPY telegram/tsconfig.json ./
+
+EXPOSE 8001
+CMD ["bun", "src/index.ts"]

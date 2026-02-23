@@ -1,9 +1,34 @@
 version: "3.9"
 
-# ── Services ────────────────────────────────────────────────────────────────
+# ── Shared volumes ────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+  lightrag_data:
+
+# ── Services ──────────────────────────────────────────────────────────────────
 services:
 
-  # whisper.cpp HTTP server — STT
+  # ── PostgreSQL (pgvector + Apache AGE) ──────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-voiceagent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-voiceagent}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-postgres.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-voiceagent}"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    restart: unless-stopped
+
+  # ── whisper.cpp HTTP server — STT ───────────────────────────────────────────
   whisper:
     build:
       context: .
@@ -22,12 +47,14 @@ services:
       retries: 5
     restart: unless-stopped
 
-  # Python voice agent
+  # ── Python voice agent (LiveKit worker) ────────────────────────────────────
   agent:
     build:
       context: .
       dockerfile: docker/Dockerfile.agent
     depends_on:
+      postgres:
+        condition: service_healthy
       whisper:
         condition: service_healthy
     env_file:
@@ -35,11 +62,74 @@ services:
     environment:
       WHISPER_URL: http://whisper:8080
       LLAMA_URL: http://llama:8081
+      POSTGRES_HOST: postgres
     volumes:
       - ./models:/app/models:ro
+      - lightrag_data:/app/lightrag_data
     restart: unless-stopped
 
-  # llama.cpp HTTP server — offline LLM (enable with: docker-compose --profile offline up)
+  # ── FastAPI REST layer (same image, different command) ──────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.agent
+    command: uvicorn server.api:app --host 0.0.0.0 --port 8000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      whisper:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      WHISPER_URL: http://whisper:8080
+      LLAMA_URL: http://llama:8081
+      POSTGRES_HOST: postgres
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/app/models:ro
+      - lightrag_data:/app/lightrag_data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8000/api/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    restart: unless-stopped
+
+  # ── React frontend (Bun + Vite, served via nginx) ───────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.frontend
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+        VITE_LIVEKIT_URL: ${LIVEKIT_URL:-ws://localhost:7880}
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "3000:80"
+    restart: unless-stopped
+
+  # ── Grammy.js Telegram bot ──────────────────────────────────────────────────
+  telegram:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.telegram
+    depends_on:
+      api:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      BACKEND_URL: http://api:8000
+    ports:
+      - "8001:8001"
+    restart: unless-stopped
+
+  # ── llama.cpp — offline LLM (enable with: docker compose --profile offline up)
   llama:
     build:
       context: .
